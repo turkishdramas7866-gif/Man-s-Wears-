@@ -85,7 +85,7 @@ function removeItem(i){cart.splice(i,1);persist();renderCart()}
 function toggleWalletNote(){let method=document.getElementById('paymentMethod')?.value||'Cash on Delivery';let note=document.getElementById('walletNote');let ref=document.getElementById('walletRefField');if(method==='Cash on Delivery'){note.textContent='COD: Pay cash to the courier when your parcel is delivered.';ref.classList.add('hidden')}else{note.textContent=method.split(' - ')[0]+' selected. PROWEAR wallet account number and payment instructions have not yet been configured. Do not transfer money until our team confirms the official account details with you.';ref.classList.remove('hidden')}}
 function checkout(){if(!cart.length){openCart();return}document.getElementById('checkoutContent').innerHTML=`<h2>CHECKOUT</h2><p class="muted">Enter your details. Your order will be prepared in WhatsApp; press Send there to submit it to PROWEAR.</p><form id="checkoutForm" onsubmit="submitOrder(event)"><div class="formgrid"><div class="field"><label>Full Name *</label><input name="name" required placeholder="Your full name"></div><div class="field"><label>Mobile Number *</label><input name="phone" required type="tel" placeholder="03XX XXXXXXX"></div></div><div class="field"><label>Email Address (optional)</label><input name="email" type="email" placeholder="you@example.com"></div><div class="field"><label>Complete Delivery Address *</label><textarea name="address" required placeholder="House / street, area, city, province"></textarea></div><div class="field"><label>City *</label><input name="city" required placeholder="e.g. Karachi"></div><div class="field"><label>Payment Method *</label><select name="payment" id="paymentMethod" required onchange="toggleWalletNote()"><option value="Cash on Delivery">Cash on Delivery (COD)</option><option value="Easypaisa - manual transfer">Easypaisa (manual transfer)</option><option value="JazzCash - manual transfer">JazzCash (manual transfer)</option></select></div><div class="notice" id="walletNote">COD: Pay cash to the courier when your parcel is delivered.</div><div class="field hidden" id="walletRefField"><label>Wallet payment transaction ID (if already paid)</label><input name="paymentReference" placeholder="Optional transaction/reference ID"></div><div class="summary"><h3>ORDER SUMMARY</h3>${cart.map(x=>{let p=products.find(y=>y.id===x.id);return `<div class="summaryrow"><span>${esc(p.name)} · ${x.size} × ${x.qty}</span><b>${money(p.price*x.qty)}</b></div>`}).join('')}<div class="summaryrow"><b>Subtotal</b><b>${money(cartTotal())}</b></div><div class="muted">Shipping charges to be confirmed by the business.</div></div><div class="notice">Your WhatsApp app will open with your order details. You must press <b>Send</b> in WhatsApp to submit your order.</div><button class="btn" type="submit" style="width:100%">PLACE ORDER ON WHATSAPP</button></form>`;document.getElementById('checkoutModal').classList.add('show');toggleWalletNote()}
 let orderSubmissionInProgress=false;
-function submitOrder(e){
+async function submitOrder(e){
  e.preventDefault();
  if(orderSubmissionInProgress) return;
  const form=e.target;
@@ -99,35 +99,36 @@ function submitOrder(e){
  const payment=String(f.get('payment')||'Cash on Delivery');
  const paymentReference=String(f.get('paymentReference')||'').trim();
  if(!cart.length){alert('Your cart is empty.');return;}
- const orderId='PW-'+Date.now().toString().slice(-9);
+ const orderId='PW-'+Date.now().toString();
  const items=cart.map(x=>{const p=products.find(y=>y.id===x.id);if(!p)throw new Error('A product in your cart is no longer available.');return {product:p.name,size:x.size,quantity:Number(x.qty),unitPrice:Number(p.price),lineTotal:Number(p.price)*Number(x.qty)};});
  const subtotal=items.reduce((sum,x)=>sum+x.lineTotal,0);
- const order={orderId,customerName:name,phone,email,address,city,payment,paymentReference,items,subtotal,currency:'PKR',source:'PROWEAR website'};
+ const order={orderId,customerName:name,phone,email,address,city,payment,paymentMethod:payment,paymentReference,items,subtotal,currency:'PKR',source:'PROWEAR website'};
  const button=form.querySelector('button[type="submit"]');
  orderSubmissionInProgress=true;
- if(button){button.disabled=true;button.textContent='PREPARING YOUR ORDER…';}
+ if(button){button.disabled=true;button.textContent='SAVING ORDER…';}
  const messageLines=items.map(x=>`${x.product} | Size: ${x.size} | Qty: ${x.quantity} | ${money(x.lineTotal)}`);
  const message=[
   'PROWEAR WEBSITE ORDER',`Order ID: ${orderId}`,'',`Customer: ${name}`,`Phone: ${phone}`,`Email: ${email||'Not provided'}`,
   `Delivery Address: ${address}, ${city}`,`Payment: ${payment}`,`Payment Reference: ${paymentReference||'Not provided'}`,'',
   ...messageLines,`Subtotal: ${money(subtotal)}`,'Shipping: To be confirmed','', 'Please confirm this order.'
  ].join('\n');
- // Apps Script web apps are cross-origin. no-cors can submit the POST but cannot expose
- // the server response to this page; therefore the page must not claim that the Sheet saved it.
- let backendStatus='not configured';
- if(ORDER_API_URL && ORDER_API_URL.startsWith('https://script.google.com/')){
-   try{
-     fetch(ORDER_API_URL,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(order),keepalive:true})
-       .catch(err=>console.error('Apps Script request could not be sent:',err));
-     backendStatus='submitted (server confirmation unavailable in browser)';
-   }catch(err){console.error('Apps Script request failed:',err);backendStatus='send attempt failed';}
+ let backendStatus='not sent';
+ try{
+   if(!ORDER_API_URL || !ORDER_API_URL.startsWith('https://script.google.com/')) throw new Error('Order service URL is missing.');
+   // Await the opaque response: no-cors hides the response body, but awaiting it
+   // prevents opening WhatsApp before the browser has completed the POST attempt.
+   await fetch(ORDER_API_URL,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(order)});
+   backendStatus='request sent; check the Orders sheet to confirm';
+ }catch(err){
+   console.error('PROWEAR order submission failed:',err);
+   backendStatus='request failed: '+(err.message||'network error');
  }
+ if(button){button.disabled=false;button.textContent='PLACE ORDER ON WHATSAPP';}
+ orderSubmissionInProgress=false;
+ alert('Order ID: '+orderId+'\n\nGoogle Sheet: '+backendStatus+'.\n\nWhatsApp will now open. Press SEND there to send your order.');
  const waUrl='https://wa.me/'+WA_NUMBER+'?text='+encodeURIComponent(message);
  const waWindow=window.open(waUrl,'_blank');
  if(!waWindow){alert('Your browser blocked the WhatsApp window. Please allow pop-ups and try again. Order ID: '+orderId);}
- alert('Order ID: '+orderId+'\n\nWhatsApp message is ready. Press SEND in WhatsApp to send your order.\n\nGoogle Sheet status: '+backendStatus+'. This page cannot verify the Sheet response, so please check your Orders sheet before treating the order as recorded.');
- if(button){button.disabled=false;button.textContent='PLACE ORDER ON WHATSAPP';}
- orderSubmissionInProgress=false;
 }
 function closeModal(id){document.getElementById(id).classList.remove('show')}
 function openAdmin(){document.getElementById('adminPanel').classList.toggle('hidden')}
